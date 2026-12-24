@@ -1,6 +1,11 @@
 """スポーツチーム経営ゲーム(Streamlit)。  streamlit run app.py"""
+import html
+import io
+from urllib.parse import urlencode, urlsplit, urlunsplit
+
 import altair as alt
 import pandas as pd
+import segno
 import streamlit as st
 
 import config as C
@@ -47,20 +52,20 @@ def login():
     st.title("🏟️ スポーツチーム経営ゲーム")
     st.write("チームを強くし、スタジアムを満員にし、**株主価値**をいちばん高めたクラブが優勝です。")
     st.caption(f"バージョン {C.VERSION}({C.MIN_TEAMS}〜{C.MAX_TEAMS}チーム対戦)")
+    room, manage = (store.clean_code(st.query_params.get(k, "")) for k in ("room", "manage"))
+    if room:
+        join_page(room)
+        return
+    if manage:
+        host_return(manage)
+        return
     join, host, rule = st.tabs(["チームで参加", "主催する", "ルール"])
     with join, st.form("join"):
-        code = st.text_input("ルームコード", st.query_params.get("room", "")).strip().upper()
-        team = st.text_input("チーム名(空欄なら自動で付きます)", st.query_params.get("team", ""))
+        code = store.clean_code(st.text_input("ルームコード(数字5桁)"))
+        team = st.text_input("チーム名(空欄なら自動で付きます)")
         st.caption("同じチームの人は同じチーム名を入れてください。入り直すときも同じ名前で戻れます。")
         if st.form_submit_button("参加する", type="primary"):
-            ok, joined = attempt(store.join, code, team)
-            if ok:
-                name, existed = joined
-                if existed:
-                    st.toast(f"登録済みの「{name}」に入りました")
-                ss.update(code=code, role="team", team=name)
-                st.query_params.from_dict({"room": code, "team": name})
-                st.rerun()
+            enter_team(code, team)
     with host:
         with st.form("create"):
             st.subheader("新しいルームを作る")
@@ -72,7 +77,7 @@ def login():
                     enter_host(code)
         with st.form("rehost"):
             st.subheader("作ったルームに戻る")
-            code = st.text_input("ルームコード", key="rehost_code").strip().upper()
+            code = store.clean_code(st.text_input("ルームコード", key="rehost_code"))
             if st.form_submit_button("主催者として入る") and attempt(store.check_room, code)[0]:
                 enter_host(code)
         with st.form("restore"):
@@ -90,10 +95,83 @@ def login():
         st.markdown(RULES)
 
 
+def enter_team(code, team):
+    ok, joined = attempt(store.join, code, team)
+    if ok:
+        name, existed = joined
+        if existed:
+            st.toast(f"登録済みの「{name}」に入りました")
+        ss.update(code=code, role="team", team=name)
+        st.query_params.from_dict({"room": code, "team": name})
+        st.rerun()
+
+
+def join_page(code):
+    """QRコードや参加用URLから開いたときの画面。ルームコードの入力はいらない。"""
+    ok, room = attempt(store.load, code)
+    if ok:
+        teams = [m["team"] for m in room["members"] if not m["cpu"]]
+        st.header(f"ルーム {code} に参加")
+        if not room["state"]:
+            with st.form("quick"):
+                team = st.text_input("チーム名(空欄なら自動で付きます)")
+                if st.form_submit_button("新しいチームで参加する", type="primary", width="stretch"):
+                    enter_team(code, team)
+        if teams:
+            with st.form("existing"):
+                mine = st.query_params.get("team")
+                team = st.selectbox("登録済みのチームに入る(2人目以降・入り直し)", teams,
+                                    teams.index(mine) if mine in teams else 0)
+                if st.form_submit_button("このチームに入る", width="stretch"):
+                    enter_team(code, team)
+    top_button()
+
+
+def host_return(code):
+    st.header(f"ルーム {code} の主催者画面に戻る")
+    if st.button("主催者として戻る", type="primary") and attempt(store.check_room, code)[0]:
+        enter_host(code)
+    top_button()
+
+
+def top_button():
+    if st.button("トップ画面へ"):
+        st.query_params.clear()
+        st.rerun()
+
+
 def enter_host(code):
     ss.update(code=code, role="host", team=None)
-    st.query_params["room"] = code
+    st.query_params.from_dict({"manage": code})
     st.rerun()
+
+
+def join_url(code):
+    """参加用URL。Streamlit Cloud ではアプリが /~/+/ の下で動くため、その部分を除く。"""
+    u = urlsplit(st.context.url or "")
+    if not u.netloc:
+        return None
+    local = u.hostname in ("localhost", "127.0.0.1")
+    path = u.path.split("/~/")[0].rstrip("/") + "/"
+    return urlunsplit((u.scheme if local else "https", u.netloc, path, urlencode({"room": code}), ""))
+
+
+def invite(code):
+    """大きなルームコードと参加用QRコード。"""
+    left, right = st.columns([3, 2], vertical_alignment="center")
+    left.html(f"""<div style="background:#1F4A7F;color:#fff;border-radius:12px;padding:24px 12px;
+        text-align:center"><div style="font-size:1.4rem">ルームコード</div>
+        <div style="font-size:clamp(3.5rem,9vw,7.5rem);font-weight:800;line-height:1.15;
+        letter-spacing:.08em;font-variant-numeric:tabular-nums">{html.escape(code)}</div></div>""")
+    url = join_url(code)
+    if url:
+        png = io.BytesIO()
+        segno.make(url, error="m").save(png, kind="png", scale=10, border=4)
+        with right:
+            st.image(png.getvalue(), width=260)
+            st.markdown("**📱 スマホで読み込むと参加画面が開きます**")
+        st.caption("QRを使わない人には、このURLを送ってください。")
+        st.code(url, language=None)
 
 
 @st.fragment(run_every=4)
@@ -110,8 +188,8 @@ def watch(seen):
 def host_page(room):
     s = room["state"]
     st.title(f"🎛️ {room['title']} — 主催者画面")
-    st.info(f"ルームコード **{room['code']}** を参加者に伝えてください。")
     if not s:
+        invite(room["code"])
         st.subheader(f"参加チーム {len(room['members'])}/{C.MAX_TEAMS}(最少{C.MIN_TEAMS})")
         for m in room["members"]:
             a, b = st.columns([5, 1])
@@ -127,6 +205,8 @@ def host_page(room):
                     disabled=len(room["members"]) < C.MIN_TEAMS) and attempt(store.start, ss.code)[0]:
             st.rerun()
         return
+    with st.expander(f"ルームコード {room['code']}・参加用QRコード(入り直し用)"):
+        invite(room["code"])
     st.header(heading(s))
     if s["phase"] != "finished":
         progress(s["period"], s["phase"], [t["name"] for t in s["teams"] if not t["cpu"]])
@@ -517,6 +597,7 @@ def main():
         if st.button("退出する"):
             for key in ("code", "role", "team"):
                 ss.pop(key, None)
+            st.query_params.clear()
             st.rerun()
     if not ok:
         return

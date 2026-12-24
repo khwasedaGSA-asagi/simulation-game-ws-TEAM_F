@@ -141,3 +141,9 @@ def test_start_needs_two_teams(db):
     store.join(code, "B")
     store.start(code)
     assert len(store.load(code)["state"]["teams"]) == 2
+
+
+def test_room_code_is_digits(db):
+    code = store.create("t", 3)
+    assert len(code) == 5 and code.isascii() and code.isdigit()
+    assert store.clean_code(" １２３ ４５ ") == "12345"

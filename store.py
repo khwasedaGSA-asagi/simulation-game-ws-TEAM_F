@@ -5,6 +5,7 @@ import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 from contextlib import contextmanager
 
 import config as C
@@ -64,11 +65,19 @@ def _bump(con, code, state=None):
 
 # ---------------------------------------------------------------- ロビー
 def create(title, periods):
-    code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(5))
     with tx() as con:
+        while True:                         # 数字5桁。使用中の番号は避ける
+            code = str(secrets.randbelow(90000) + 10000)
+            if not con.execute("SELECT 1 FROM games WHERE code=?", (code,)).fetchone():
+                break
         con.execute("INSERT INTO games VALUES(?,?,?,NULL,1,?)",
                     (code, title.strip()[:40] or "経営ゲーム", periods, time.time()))
     return code
+
+
+def clean_code(text):
+    """全角数字や空白まじりの入力も受け付ける。"""
+    return "".join(unicodedata.normalize("NFKC", text).split()).upper()
 
 
 def check_room(code):
@@ -230,7 +239,7 @@ def restore(text):
         data = json.loads(text)
         code = data["games"][0][0]
         ok = all(len(r) == n and r[0] == code for t, n in TABLES.items() for r in data[t])
-        ok = ok and len(data["games"]) == 1
+        ok = ok and len(data["games"]) == 1 and re.fullmatch(r"[0-9A-Z]{5}", code)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise GameError("バックアップファイルを読み込めません") from e
     if not ok:
