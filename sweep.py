@@ -16,12 +16,9 @@ def trial(over, bid=20, runs=120, periods=4, n=6):
         while g["phase"] != "finished":
             me = copy.deepcopy(g["teams"][0])
             me["cpu"] = "堅実型"
-            if g["phase"] == "auction":
-                sub = [min(me["cash"] * .5, (x["low"] + x["high"]) / 2 * bid) for x in g["stars"]]
-            else:
-                sub = {**E.bot_decision(g, me), **BASE}
-                o = over(g, me, sub) if callable(over) else over
-                sub.update(o)
+            sub = {**E.bot_decision(g, me), **BASE}
+            sub.update(over(g, me, sub) if callable(over) else over)
+            sub["bids"] = [min(me["cash"] * .5, (x["low"] + x["high"]) / 2 * bid) for x in g["stars"]]
             g = E.advance(g, {"私": sub})
         r = g["teams"][0]["reports"][-1]
         ranks.append(r["value_rank"]); vals.append(r["value"]); league.append(r["rank"])

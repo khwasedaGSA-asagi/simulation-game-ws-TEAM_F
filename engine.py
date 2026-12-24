@@ -1,6 +1,6 @@
 """ゲームの計算エンジン。画面や保存方法には依存しない。
 
-1期の流れ: auction(スター入札) → decision(経営の意思決定) → 決算 → 次の期
+1期の流れ: 全チームが入札と意思決定を同時に提出 → 落札者の決定 → 決算 → 次の期
 状態はすべて JSON にできる dict で持つ。
 """
 import copy
@@ -42,7 +42,7 @@ def new_game(names, periods, seed, cpus=()):
         raise ValueError(f"チーム数は{C.MIN_TEAMS}〜{C.MAX_TEAMS}にしてください")
     if periods not in (3, 4):
         raise ValueError("期数は3か4にしてください")
-    game = dict(period=1, periods=periods, phase="auction", seed=str(seed),
+    game = dict(period=1, periods=periods, phase="decision", seed=str(seed),
                 teams=[new_team(x) for x in names] + [new_team(x, p) for x, p in cpus],
                 league=[], auctions=[], prices=float(C.REF_PRICE), stars=[])
     game["stars"] = make_stars(game)
@@ -90,7 +90,7 @@ def sanitize_bids(team, bids, stars):
 
 def run_auction(game, bids):
     """1stプライス・封印入札。最高額の入札者が自分の入札額を支払う。1チーム1期1人まで。"""
-    assert game["phase"] == "auction"
+    assert game["phase"] == "decision"
     r = rng(game, "auction")
     clean = [sanitize_bids(t, bids.get(t["name"]), game["stars"]) for t in game["teams"]]
     offers = [(clean[ti][si], r.random(), ti, si)
@@ -113,7 +113,6 @@ def run_auction(game, bids):
     game["auctions"].append(dict(
         period=game["period"], stars=game["stars"], results=results,
         bids={t["name"]: clean[i] for i, t in enumerate(game["teams"])}))
-    game["phase"] = "decision"
 
 
 # ---------------------------------------------------------------- 意思決定
@@ -258,8 +257,7 @@ def run_period(game, decisions):
     assert game["phase"] == "decision"
     teams, n, p = game["teams"], len(game["teams"]), game["period"]
     r = rng(game, "period")
-    dec = {t["name"]: sanitize(game, t, bot_decision(game, t) if t["cpu"]
-                               else decisions.get(t["name"])) for t in teams}
+    dec = {t["name"]: sanitize(game, t, decisions.get(t["name"])) for t in teams}
     econ = r.choices(list(C.ECON), C.ECON_FORECAST[p])[0]
     event = r.choice(C.EVENTS)
     ref = reference_price(teams, dec)
@@ -291,7 +289,6 @@ def run_period(game, decisions):
         game["phase"] = "finished"
         return
     game["period"] += 1
-    game["phase"] = "auction"
     game["stars"] = make_stars(game)
     for t in teams:
         t["won"] = None
@@ -301,6 +298,8 @@ def _settle(game, t, d, econ, event, ref, n):
     p = game["period"]
     rep = dict(period=p, decision=d, rank=t.pop("new_rank"), strength=t["strength"],
                star_effect=t.pop("star_effect"), fans=t["fans"], notes=[])
+    if t["won"]:
+        rep["notes"].append(f"スター選手「{t['won']['name']}」を{t['won']['price']:,}百万円で獲得")
     opening_cash = t["cash"] + (t["won"]["price"] if t["won"] else 0)
     opening_equity = t["equity"]
     invest_cf = -(t["won"]["price"] if t["won"] else 0)
@@ -519,26 +518,35 @@ def bot_decision(game, team):
     if exp > cap * 1.05 and key != "XL" and key != "L":
         d["target"] = keys[keys.index(key) + 1]
         d["stadium"] = "option" if style in ("堅実型", "地域密着型") else "order"
-    if team["cash"] < 250:
+    if team["cash"] - max(bot_bids(game, team), default=0) < 250:
         d["borrow"] = 200
     return d
 
 
 # ---------------------------------------------------------------- 進行の補助
 def advance(game, submissions):
-    """現在のフェーズを締めて次に進めた新しい状態を返す。"""
+    """提出を締め切り、落札者の決定と決算まで行った新しい状態を返す。
+
+    提出内容は意思決定の dict で、入札額は "bids" に入れる。CPU も人間と同じく、
+    落札結果を知らない時点で意思決定する。
+    """
     g = copy.deepcopy(game)
-    if g["phase"] == "auction":
-        bids = {t["name"]: bot_bids(g, t) if t["cpu"] else submissions.get(t["name"], [])
-                for t in g["teams"]}
-        run_auction(g, bids)
-    elif g["phase"] == "decision":
-        run_period(g, submissions)
+    if g["phase"] != "decision":
+        return g
+    subs = {k: v or {} for k, v in submissions.items()}
+    for t in g["teams"]:
+        if t["cpu"]:
+            subs[t["name"]] = {**bot_decision(g, t), "bids": bot_bids(g, t)}
+    run_auction(g, {name: d.get("bids") for name, d in subs.items()})
+    run_period(g, subs)
     return g
 
 
-def plan(game, team, decision, visitors):
-    """入力中の意思決定の採算見込み。来場者数はプレイヤーの想定値、賞金は0とする。"""
+def plan(game, team, decision, visitors, bid=0):
+    """入力中の意思決定の採算見込み。来場者数はプレイヤーの想定値、賞金は0とする。
+
+    bid を渡すと、その額でスターを落札できた場合の見込みになる。
+    """
     t, d = copy.deepcopy(team), sanitize(game, team, decision)
     init = fee = 0.0
     target = t["option"] if d["exercise"] else t["order"]
@@ -549,7 +557,7 @@ def plan(game, team, decision, visitors):
     strength = next_strength(t["strength"], d["training"])
     salary = next_salary(t["salary"], strength)
     dep = t["lease"]["rou"] / t["lease"]["years"]
-    amort = sum(s["book"] / s["years"] for s in t["stars"])
+    amort = sum(s["book"] / s["years"] for s in t["stars"]) + bid / C.STAR_YEARS
     option_fee = C.STADIUMS[d["target"]]["rent"] * C.OPTION_RATE if d["stadium"] == "option" else 0
     fixed = (salary + d["training"] + d["staff"] * C.STAFF_COST + st["maint"] + d["community"]
              + C.ADMIN + dep + amort + option_fee)
@@ -561,7 +569,7 @@ def plan(game, team, decision, visitors):
     lease_int = t["lease"]["liability"] * C.LEASE_RATE
     interest = loan * loan_rate(loan, t["equity"]) + lease_int
     op = contribution + other - fixed
-    cash = (team["cash"] - init - fee + d["borrow"] - t["emergency"] + op + dep + amort - interest
+    cash = (team["cash"] - bid - init - fee + d["borrow"] - t["emergency"] + op + dep + amort - interest
             - (st["rent"] - lease_int))
     return dict(strength=strength, salary=salary, fixed=fixed, other=other, margin=margin,
                 bep=max(0, fixed - other) * 1e6 / margin / C.HOME_GAMES, attendance=att,

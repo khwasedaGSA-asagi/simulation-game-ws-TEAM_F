@@ -11,7 +11,7 @@ from contextlib import contextmanager
 import config as C
 import engine as E
 
-PATH = os.environ.get("GAME_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_v2.db"))
+PATH = os.environ.get("GAME_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_v3.db"))
 CPU_MARK = "(CPU)"
 NAME_RE = re.compile(r"[\w ー・\-]{1,16}")
 
@@ -239,7 +239,9 @@ def restore(text):
         data = json.loads(text)
         code = data["games"][0][0]
         ok = all(len(r) == n and r[0] == code for t, n in TABLES.items() for r in data[t])
-        ok = ok and len(data["games"]) == 1 and re.fullmatch(r"[0-9A-Z]{5}", code)
+        ok = ok and len(data["games"]) == 1 and re.fullmatch(r"[0-9]{5}", code)
+        state = json.loads(data["games"][0][3] or "null")
+        ok = ok and (state is None or state["phase"] in ("decision", "finished"))
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise GameError("バックアップファイルを読み込めません") from e
     if not ok:

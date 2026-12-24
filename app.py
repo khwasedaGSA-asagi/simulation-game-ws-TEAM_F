@@ -16,7 +16,6 @@ from rules import RULES
 st.set_page_config(page_title="スポーツチーム経営ゲーム", page_icon="🏟️", layout="wide")
 store.init()
 ss = st.session_state
-PHASE = {"auction": "スター入札", "decision": "経営の意思決定", "finished": "最終結果"}
 STADIUM = {k: v["name"] for k, v in C.STADIUMS.items()}
 
 
@@ -211,7 +210,7 @@ def host_page(room):
     if s["phase"] != "finished":
         progress(s["period"], s["phase"], [t["name"] for t in s["teams"] if not t["cpu"]])
     with st.expander("取り消し・バックアップ"):
-        sure = st.checkbox("直前の締め切りを取り消す(今のフェーズの提出は消えます)", key=f"u{room['version']}")
+        sure = st.checkbox("直前の締め切りを取り消す(今の期の提出は消えます)", key=f"u{room['version']}")
         if st.button("1つ前に戻す", disabled=not sure) and attempt(store.undo, ss.code)[0]:
             st.rerun()
         st.download_button("バックアップを保存", store.backup(ss.code), f"backup_{ss.code}.json",
@@ -229,7 +228,7 @@ def progress(period, phase, humans):
     st.progress(len(done) / len(humans) if humans else 1.0, f"提出 {len(done)}/{len(humans)}")
     st.write(" / ".join(f"{'✅' if h in done else '⏳'} {h}" for h in humans) or "全チームCPU")
     waiting = len(humans) - len(done)
-    st.caption("未提出のまま締めると、入札は0、意思決定は前期と同じ内容(借入・移転なし)になります。")
+    st.caption("未提出のまま締めると、前期と同じ内容(入札・借入・移転はなし)になります。")
     sure = waiting <= 0 or st.checkbox(f"未提出が{waiting}チームあるが締め切る", key=f"f{period}{phase}")
     if st.button("締め切って次へ", type="primary", disabled=not sure):
         store.advance(ss.code, period, phase)
@@ -239,7 +238,7 @@ def progress(period, phase, humans):
 # ================================================================ チーム
 def heading(s):
     return "🏆 最終結果" if s["phase"] == "finished" else (
-        f"第{s['period']}期 / 全{s['periods']}期 — {PHASE[s['phase']]}")
+        f"第{s['period']}期 / 全{s['periods']}期 — 経営の意思決定")
 
 
 def team_page(room):
@@ -262,7 +261,7 @@ def team_page(room):
         g, n, b = C.ECON_FORECAST[s["period"]]
         st.info(f"📰 今期の景気予想:好況 {g:.0%} / 平常 {n:.0%} / 不況 {b:.0%}"
                 "(観客需要 +15% / ±0 / −18%)")
-        (auction_form if s["phase"] == "auction" else decision_form)(s, t)
+        decision_form(s, t)
     history_tabs(s, t)
 
 
@@ -283,55 +282,51 @@ def status(t, n):
     st.caption(" / ".join(extra))
 
 
-def auction_form(s, t):
-    st.subheader("⭐ スター選手の入札")
-    st.write("他チームに見えない一発勝負です。**最高額のチームが、自分の入札額を支払います。**"
-             f"獲得は1期1人まで。契約は{C.STAR_YEARS}期で、代金は無形資産に計上して均等に償却します。")
-    prior = store.submission(ss.code, ss.team, s["period"], "auction") or [0] * len(s["stars"])
+def bid_inputs(s, t, prior):
+    st.markdown("**① スター選手の入札**")
+    st.caption("他チームに見えない一発勝負。**最高額のチームが自分の入札額を支払います**。"
+               f"獲得は1期1人まで、契約は{C.STAR_YEARS}期で均等に償却。結果は決算で分かり、"
+               "落札できなければ支払いはありません。")
     cash = int(max(0, t["cash"]))
+    prior = prior or [0] * len(s["stars"])
     bids = []
     for i, (col, x) in enumerate(zip(st.columns(len(s["stars"])), s["stars"])):
         with col, st.container(border=True):
-            st.markdown(f"**{x['name']}**")
-            st.write(f"戦力 +{x['low']}〜{x['high']}(実際の値は不明)")
-            bids.append(st.number_input(
-                f"入札額(百万円・最低{C.STAR_MIN_BID}、0は見送り)", 0, cash,
-                min(cash, int(prior[i])), 10, key=f"bid{s['period']}_{i}"))
-    st.caption(f"上限は手元現金 {cash:,}。毎期{C.STAR_SLUMP_PROB:.0%}の確率でケガ・不調になり、"
+            st.markdown(f"⭐ **{x['name']}**")
+            st.caption(f"戦力 +{x['low']}〜{x['high']}(実際の値は不明)")
+            bids.append(st.number_input("入札額(百万円、0は見送り)", 0, cash, min(cash, int(prior[i])),
+                                        10, key=f"bid{s['period']}_{i}"))
+    st.caption(f"最低{C.STAR_MIN_BID}、上限は手元現金 {cash:,}。毎期{C.STAR_SLUMP_PROB:.0%}の確率でケガ・不調になり、"
                "その期の効果は3割に落ち、残った契約簿価の半分を減損します。")
     if any(0 < b < C.STAR_MIN_BID for b in bids):
         st.warning(f"{C.STAR_MIN_BID}未満の入札は無効です。")
-    send(s, "auction", bids, "入札を提出する")
+    return bids
 
 
 def decision_form(s, t):
     p = s["period"]
-    if t["won"]:
-        st.success(f"⭐ {t['won']['name']} を {t['won']['price']:,} 百万円で獲得しました。")
-    for r in s["auctions"][-1]["results"]:
-        if r["team"] != t["name"]:
-            st.caption(f"⭐ {r['star']} → {r['team']}({r['price']:,}百万円)")
     prior = store.submission(ss.code, ss.team, p, "decision")
     d = E.sanitize(s, t, prior)
     k = f"_{p}"
     left, right = st.columns([3, 2], gap="large")
     with left:
-        st.subheader("6つの意思決定")
+        st.subheader("7つの意思決定")
+        bids = bid_inputs(s, t, (prior or {}).get("bids"))
         a, b = st.columns(2)
-        training = a.number_input("① 強化費(百万円)", 0, C.MAX_TRAINING, int(d["training"]), 10,
+        training = a.number_input("② 強化費(百万円)", 0, C.MAX_TRAINING, int(d["training"]), 10,
                                   key="tr" + k, help="戦力が上がるが効果は逓減。戦力の段階が上がると選手給与(固定費)も上がる")
-        price = b.number_input("② チケット価格(円)", C.PRICE_MIN, C.PRICE_MAX, int(d["price"]), 100,
+        price = b.number_input("③ チケット価格(円)", C.PRICE_MIN, C.PRICE_MAX, int(d["price"]), 100,
                                key="pr" + k, help="相場(基準3,000円とリーグ平均の中間)との差が客数と満足度に効く")
-        staff = a.number_input("③ アルバイト(人)", 0, C.MAX_STAFF, int(d["staff"]), 5, key="sf" + k,
+        staff = a.number_input("④ アルバイト(人)", 0, C.MAX_STAFF, int(d["staff"]), 5, key="sf" + k,
                                help="観客100人に1人が標準。不足すると満足度が下がり、1人150人を超える客は入れない")
-        community = b.number_input("④ ファン・地域投資(百万円)", 0, C.MAX_COMMUNITY,
+        community = b.number_input("⑤ ファン・地域投資(百万円)", 0, C.MAX_COMMUNITY,
                                    int(d["community"]), 10, key="cm" + k,
                                    help="次期のファンが増え、蓄積すると株主資本コストが最大2%下がる")
         lo, hi = -int(t["loan"]), int(max(0, E.loan_limit(t) - t["loan"]))
-        borrow = (a.number_input(f"⑤ 新規借入({lo:,}〜+{hi:,}。返済はマイナス)", lo, hi,
+        borrow = (a.number_input(f"⑥ 新規借入({lo:,}〜+{hi:,}。返済はマイナス)", lo, hi,
                                  min(hi, max(lo, int(d["borrow"]))), 50, key="bo" + k)
                   if lo < hi else 0)
-        st.markdown("**⑥ スタジアム(リアルオプション)**")
+        st.markdown("**⑦ スタジアム(リアルオプション)**")
         exercise = False
         if t["option"]:
             exercise = st.radio(f"購入済みオプション:{STADIUM[t['option']]}へ移転する権利",
@@ -357,10 +352,10 @@ def decision_form(s, t):
         with st.expander("スタジアムの比較"):
             stadium_table()
     choice = dict(training=training, price=price, staff=staff, community=community, borrow=borrow,
-                  stadium=action, target=target, exercise=exercise)
+                  stadium=action, target=target, exercise=exercise, bids=bids)
     with right:
         planner(s, t, choice, k)
-    send(s, "decision", choice, "意思決定を提出する")
+    send(s, choice)
 
 
 def stadium_table():
@@ -387,24 +382,29 @@ def planner(s, t, choice, k):
         b.metric("期末現金の見込み", yen(x["cash_before_tax"]))
         st.caption(f"戦力 {t['strength']:.0f} → {x['strength']:.0f}、選手給与 {t['salary']} → {x['salary']}。"
                    "賞金は0、税金は含まず、景気と順位の影響も含みません(単位:百万円)。")
+        top = max(choice["bids"], default=0)
+        won = E.plan(s, t, choice, visitors, top) if top >= C.STAR_MIN_BID else x
+        if won is not x:
+            st.info(f"上は落札できない場合です。**{top:,}で落札できた場合**:"
+                    f"営業利益 {yen(won['op'])}、期末現金 {yen(won['cash_before_tax'])}")
         if x["attendance"] < visitors:
             st.warning(f"定員またはアルバイト数の制約で {x['attendance']:,.0f}人までしか入れません。")
         if x["bep"] > x["capacity"]:
             st.warning("満員でも営業黒字にならない計画です(賞金を除く)。")
-        if x["cash_before_tax"] < 0:
-            st.error("資金ショートの見込みです。不足分は手数料10%の緊急借入になります。")
+        if won["cash_before_tax"] < 0:
+            st.error(("" if x["cash_before_tax"] < 0 else "落札できた場合、") + "資金ショートの見込みです。不足分は手数料10%の緊急借入になります。")
 
 
-def send(s, phase, payload, label):
-    period = s["period"]
-    if st.button(label, type="primary", width="stretch", key=f"send{period}{phase}"):
+def send(s, payload):
+    period, phase = s["period"], s["phase"]
+    if st.button("すべての意思決定を提出する", type="primary", width="stretch", key=f"send{period}"):
         if attempt(store.submit, ss.code, ss.team, period, phase, payload)[0]:
             st.toast("提出しました")
     saved = store.submission(ss.code, ss.team, period, phase)
     if saved is None:
         st.warning("まだ提出していません。")
     elif saved == payload:
-        st.success("✅ この内容で提出済みです。締め切りまでは出し直せます。")
+        st.success("✅ この内容で提出済みです。締め切りまでは出し直せます。全チームの提出後、主催者が締め切ると決算が出ます。")
     else:
         st.warning("提出済みの内容から変更されています。反映するにはもう一度提出してください。")
 

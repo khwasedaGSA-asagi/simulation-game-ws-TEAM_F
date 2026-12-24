@@ -39,16 +39,14 @@ def test_books_balance(n, periods):
 def test_books_balance_under_extreme_decisions():
     g = E.new_game(["A", "B", "C"], 4, 1)
     while g["phase"] != "finished":
-        if g["phase"] == "auction":
-            g = E.advance(g, {"A": [1e9], "B": ["x"], "C": [-5]})
-            assert g["period"] > 1 or g["auctions"][0]["results"][0]["team"] == "A"
-        else:
-            tgt = {1: "XL", 2: "S", 3: "L"}.get(g["period"])
-            g = E.advance(g, {
-                "A": dict(training=1e9, price=1e9, staff=0, community=1e9, borrow=1e9,
-                          stadium="order", target=tgt),
-                "B": dict(training=float("nan"), price=0, borrow=-1e9, stadium="option", target="M",
-                          exercise=True)})
+        tgt = {1: "XL", 2: "S", 3: "L"}.get(g["period"])
+        g = E.advance(g, {
+            "A": dict(training=1e9, price=1e9, staff=0, community=1e9, borrow=1e9,
+                      stadium="order", target=tgt, bids=[1e9]),
+            "B": dict(training=float("nan"), price=0, borrow=-1e9, stadium="option", target="M",
+                      exercise=True, bids=["x"]),
+            "C": dict(bids=[-5])})
+    assert g["auctions"][0]["results"][0]["team"] == "A"
     for t in g["teams"]:
         for r in t["reports"]:
             b = r["bs"]
@@ -59,10 +57,12 @@ def test_books_balance_under_extreme_decisions():
 
 def test_first_price_auction():
     g = E.new_game(list("ABCDE"), 3, 5)
-    g2 = E.advance(g, {"A": [200, 190], "B": [150, 100], "C": [0, 29]})
+    g2 = E.advance(g, {k: dict(bids=v) for k, v in
+                       {"A": [200, 190], "B": [150, 100], "C": [0, 29]}.items()})
     res = {r["team"]: r["price"] for r in g2["auctions"][0]["results"]}
     assert res == {"A": 200, "B": 100}      # Aは1人まで。2人目はBが自分の入札額で獲得
-    assert next(t for t in g2["teams"] if t["name"] == "A")["cash"] == C.START["cash"] - 200
+    invest = {t["name"]: t["reports"][0]["cf"]["invest"] for t in g2["teams"]}
+    assert invest == {"A": -200, "B": -100, "C": 0, "D": 0, "E": 0}     # 落札額だけ支払う
 
 
 def test_impairment_steps():
@@ -77,9 +77,9 @@ def test_impairment_steps():
 def test_stadium_timing():
     def run(first, second):
         g = E.new_game(["A", "B", "C"], 3, 9)
-        g = E.advance(E.advance(g, {}), {"A": first})
+        g = E.advance(g, {"A": first})
         a = g["teams"][0]["reports"][0]
-        g = E.advance(E.advance(g, {}), {"A": second})
+        g = E.advance(g, {"A": second})
         return a, g["teams"][0]["reports"][1]
     r1, r2 = run(dict(stadium="order", target="M"), {})
     assert (r1["stadium"], r2["stadium"]) == ("S", "M")
@@ -115,18 +115,18 @@ def test_store_flow(db):
     with pytest.raises(store.GameError):
         store.join(code, "")
     assert store.join(code, "A") == ("A", True)
-    store.submit(code, "A", 1, "auction", [700])
-    store.advance(code, 1, "auction")
-    store.advance(code, 1, "auction")       # 二重クリック
-    s = store.load(code)["state"]
-    assert (s["period"], s["phase"]) == (1, "decision")
-    assert s["teams"][0]["won"]["price"] == 700
-    with pytest.raises(store.GameError):
-        store.submit(code, "A", 1, "auction", [700])
-    saved = store.backup(code)
+    store.submit(code, "A", 1, "decision", dict(bids=[700]))
+    before = store.load(code)["state"]
     store.advance(code, 1, "decision")
+    store.advance(code, 1, "decision")      # 二重クリック
+    s = store.load(code)["state"]
+    assert (s["period"], s["phase"]) == (2, "decision")
+    assert s["auctions"][0]["results"][0]["price"] == 700
+    with pytest.raises(store.GameError):
+        store.submit(code, "A", 1, "decision", {})
+    saved = store.backup(code)
     store.undo(code)
-    assert store.load(code)["state"] == s
+    assert store.load(code)["state"] == before
     v = store.version(code)
     assert store.restore(saved) == code and store.version(code) > v
     with pytest.raises(store.GameError):

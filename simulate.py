@@ -7,14 +7,11 @@ import config as C
 import engine as E
 
 
-def play(seed, n=6, periods=4, override=None):
+def play(seed, n=6, periods=4):
     styles = list(E.CPU_STYLES)
     g = E.new_game([], periods, seed, [(f"T{i}", styles[i % 4]) for i in range(n)])
     while g["phase"] != "finished":
-        if override and g["phase"] == "decision":
-            g = override(g)
-        else:
-            g = E.advance(g, {})
+        g = E.advance(g, {})
     return g
 
 
