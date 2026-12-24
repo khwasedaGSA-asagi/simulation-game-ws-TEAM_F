@@ -71,7 +71,7 @@ def create(title, periods):
             if not con.execute("SELECT 1 FROM games WHERE code=?", (code,)).fetchone():
                 break
         con.execute("INSERT INTO games VALUES(?,?,?,NULL,1,?)",
-                    (code, title.strip()[:40] or "経営ゲーム", periods, time.time()))
+                    (code, title.strip()[:40] or C.GAME_TITLE, periods, time.time()))
     return code
 
 

@@ -13,7 +13,7 @@ import engine as E
 import store
 from rules import RULES
 
-st.set_page_config(page_title="スポーツチーム経営ゲーム", page_icon="🏟️", layout="wide")
+st.set_page_config(page_title=C.GAME_TITLE, page_icon="🏟️", layout="wide")
 store.init()
 ss = st.session_state
 STADIUM = {k: v["name"] for k, v in C.STADIUMS.items()}
@@ -48,7 +48,8 @@ def table(rows, **kw):
 
 # ================================================================ 入口
 def login():
-    st.title("🏟️ スポーツチーム経営ゲーム")
+    st.title(f"🏟️ {C.GAME_TITLE}")
+    st.markdown(f"#### {C.GAME_SUBTITLE}")
     st.write("チームを強くし、スタジアムを満員にし、**株主価値**をいちばん高めたクラブが優勝です。")
     st.caption(f"バージョン {C.VERSION}({C.MIN_TEAMS}〜{C.MAX_TEAMS}チーム対戦)")
     room, manage = (store.clean_code(st.query_params.get(k, "")) for k in ("room", "manage"))
@@ -68,7 +69,7 @@ def login():
     with host:
         with st.form("create"):
             st.subheader("新しいルームを作る")
-            title = st.text_input("ゲーム名", "経営ゲーム")
+            title = st.text_input("ゲーム名(変更できます)", C.GAME_TITLE, max_chars=40)
             periods = st.radio("期数", [3, 4], index=1, horizontal=True)
             if st.form_submit_button("ルームを作る", type="primary"):
                 ok, code = attempt(store.create, title, periods)
