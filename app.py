@@ -283,6 +283,38 @@ def status(t, n):
     st.caption(" / ".join(extra))
 
 
+def snap(old, new, lo, hi, step):
+    """バーで動かした値をきりのよい値にそろえる。少しだけ動かしたときは1段階進める。"""
+    if 0 < abs(new - old) < step:
+        new = old + (step if new > old else -step)
+    elif new not in (lo, hi):
+        new = round(new / step) * step
+    return min(hi, max(lo, new))
+
+
+def _from_box(key, bar):
+    ss[bar] = ss[key]
+
+
+def _from_bar(key, bar, lo, hi, step):
+    ss[key] = ss[bar] = snap(ss[key], ss[bar], lo, hi, step)
+
+
+def amount(box, label, lo, hi, value, step, key, help=None):
+    """直接入力・±ボタンとスライドバーのどちらでも変えられる数値入力。値は常に連動する。"""
+    bar = key + "_bar"
+    ss.setdefault(key, min(hi, max(lo, int(value))))
+    ss.setdefault(bar, ss[key])
+    with box:
+        st.number_input(label, lo, hi, step=step, key=key, help=help,
+                        on_change=_from_box, args=(key, bar))
+        if lo < hi:
+            st.slider(label + "(スライドバー)", lo, hi, step=1, key=bar,
+                      label_visibility="collapsed", on_change=_from_bar,
+                      args=(key, bar, lo, hi, step))
+    return ss[key]
+
+
 def bid_inputs(s, t, prior):
     st.markdown("**① スター選手の入札**")
     st.caption("他チームに見えない一発勝負。**最高額のチームが自分の入札額を支払います**。"
@@ -295,8 +327,8 @@ def bid_inputs(s, t, prior):
         with col, st.container(border=True):
             st.markdown(f"⭐ **{x['name']}**")
             st.caption(f"戦力 +{x['low']}〜{x['high']}(実際の値は不明)")
-            bids.append(st.number_input("入札額(百万円、0は見送り)", 0, cash, min(cash, int(prior[i])),
-                                        10, key=f"bid{s['period']}_{i}"))
+            bids.append(amount(st.container(), "入札額(百万円、0は見送り)", 0, cash, prior[i], 10,
+                               f"bid{s['period']}_{i}"))
     st.caption(f"最低{C.STAR_MIN_BID}、上限は手元現金 {cash:,}。毎期{C.STAR_SLUMP_PROB:.0%}の確率でケガ・不調になり、"
                "その期の効果は3割に落ち、残った契約簿価の半分を減損します。")
     if any(0 < b < C.STAR_MIN_BID for b in bids):
@@ -314,21 +346,18 @@ def decision_form(s, t):
         st.subheader("7つの意思決定")
         bids = bid_inputs(s, t, (prior or {}).get("bids"))
         a, b = st.columns(2)
-        training = a.number_input("② 強化費(百万円)", 0, C.MAX_TRAINING, int(d["training"]), 10,
-                                  key="tr" + k, help="戦力が上がるが効果は逓減。戦力の段階が上がると選手給与(固定費)も上がる")
-        price = b.number_input("③ チケット価格(円)", C.PRICE_MIN, C.PRICE_MAX, int(d["price"]), 100,
-                               key="pr" + k, help="相場(基準3,000円とリーグ平均の中間)との差が客数と満足度に効く")
+        training = amount(a, "② 強化費(百万円)", 0, C.MAX_TRAINING, d["training"], 10, "tr" + k,
+                          "戦力が上がるが効果は逓減。戦力の段階が上がると選手給与(固定費)も上がる")
+        price = amount(b, "③ チケット価格(円)", C.PRICE_MIN, C.PRICE_MAX, d["price"], 100, "pr" + k,
+                       "相場(基準3,000円とリーグ平均の中間)との差が客数と満足度に効く")
         a, b = st.columns(2)            # 行ごとに分け、スマホでも番号順に並べる
-        staff = a.number_input("④ アルバイト(人)", 0, C.MAX_STAFF, int(d["staff"]), 5, key="sf" + k,
-                               help="観客100人に1人が標準。不足すると満足度が下がり、1人150人を超える客は入れない")
-        community = b.number_input("⑤ ファン・地域投資(百万円)", 0, C.MAX_COMMUNITY,
-                                   int(d["community"]), 10, key="cm" + k,
-                                   help="次期のファンが増え、蓄積すると株主資本コストが最大2%下がる")
+        staff = amount(a, "④ アルバイト(人)", 0, C.MAX_STAFF, d["staff"], 5, "sf" + k,
+                       "観客100人に1人が標準。不足すると満足度が下がり、1人150人を超える客は入れない")
+        community = amount(b, "⑤ ファン・地域投資(百万円)", 0, C.MAX_COMMUNITY, d["community"], 10, "cm" + k,
+                           "次期のファンが増え、蓄積すると株主資本コストが最大2%下がる")
         lo, hi = -int(t["loan"]), int(max(0, E.loan_limit(t) - t["loan"]))
-        a, b = st.columns(2)            # 行ごとに分け、スマホでも番号順に並べる
-        borrow = (a.number_input(f"⑥ 新規借入({lo:,}〜+{hi:,}。返済はマイナス)", lo, hi,
-                                 min(hi, max(lo, int(d["borrow"]))), 50, key="bo" + k)
-                  if lo < hi else 0)
+        borrow = (amount(st.container(), f"⑥ 新規借入(百万円、{lo:,}〜+{hi:,}。返済はマイナス)",
+                         lo, hi, d["borrow"], 10, "bo" + k) if lo < hi else 0)
         st.markdown("**⑦ スタジアム(リアルオプション)**")
         exercise = False
         if t["option"]:
