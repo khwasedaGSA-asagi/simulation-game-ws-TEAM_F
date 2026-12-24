@@ -46,6 +46,7 @@ def table(rows, **kw):
 def login():
     st.title("🏟️ スポーツチーム経営ゲーム")
     st.write("チームを強くし、スタジアムを満員にし、**株主価値**をいちばん高めたクラブが優勝です。")
+    st.caption(f"バージョン {C.VERSION}({C.MIN_TEAMS}〜{C.MAX_TEAMS}チーム対戦)")
     join, host, rule = st.tabs(["チームで参加", "主催する", "ルール"])
     with join, st.form("join"):
         code = st.text_input("ルームコード", st.query_params.get("room", "")).strip().upper()

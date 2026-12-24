@@ -17,7 +17,7 @@ def db(tmp_path, monkeypatch):
     store.init()
 
 
-@pytest.mark.parametrize("n,periods", [(3, 3), (6, 4), (10, 4)])
+@pytest.mark.parametrize("n,periods", [(2, 3), (2, 4), (3, 3), (6, 4), (10, 4)])
 def test_books_balance(n, periods):
     for seed in range(40):
         g = simulate.play(seed, n, periods)
@@ -131,3 +131,13 @@ def test_store_flow(db):
     assert store.restore(saved) == code and store.version(code) > v
     with pytest.raises(store.GameError):
         store.restore("{}")
+
+
+def test_start_needs_two_teams(db):
+    code = store.create("t", 3)
+    store.join(code, "A")
+    with pytest.raises(store.GameError):
+        store.start(code)
+    store.join(code, "B")
+    store.start(code)
+    assert len(store.load(code)["state"]["teams"]) == 2
