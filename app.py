@@ -49,41 +49,40 @@ def login():
     join, host, rule = st.tabs(["チームで参加", "主催する", "ルール"])
     with join, st.form("join"):
         code = st.text_input("ルームコード", st.query_params.get("room", "")).strip().upper()
-        team = st.text_input("チーム名(チーム全員で同じ名前)")
-        pin = st.text_input("暗証番号(4文字以上。チーム全員で同じもの)", type="password")
-        st.caption("初めてのチーム名なら登録、登録済みなら再入室になります。")
+        team = st.text_input("チーム名(空欄なら自動で付きます)", st.query_params.get("team", ""))
+        st.caption("同じチームの人は同じチーム名を入れてください。入り直すときも同じ名前で戻れます。")
         if st.form_submit_button("参加する", type="primary"):
-            ok, name = attempt(store.join, code, team, pin)
+            ok, joined = attempt(store.join, code, team)
             if ok:
+                name, existed = joined
+                if existed:
+                    st.toast(f"登録済みの「{name}」に入りました")
                 ss.update(code=code, role="team", team=name)
-                st.query_params["room"] = code
+                st.query_params.from_dict({"room": code, "team": name})
                 st.rerun()
     with host:
         with st.form("create"):
             st.subheader("新しいルームを作る")
             title = st.text_input("ゲーム名", "経営ゲーム")
             periods = st.radio("期数", [3, 4], index=1, horizontal=True)
-            pin = st.text_input("主催者の暗証番号(4文字以上)", type="password")
             if st.form_submit_button("ルームを作る", type="primary"):
-                ok, code = attempt(store.create, title, periods, pin)
+                ok, code = attempt(store.create, title, periods)
                 if ok:
                     enter_host(code)
         with st.form("rehost"):
             st.subheader("作ったルームに戻る")
             code = st.text_input("ルームコード", key="rehost_code").strip().upper()
-            pin = st.text_input("主催者の暗証番号", type="password", key="rehost_pin")
-            if st.form_submit_button("主催者として入る") and attempt(store.login_host, code, pin)[0]:
+            if st.form_submit_button("主催者として入る") and attempt(store.check_room, code)[0]:
                 enter_host(code)
         with st.form("restore"):
             st.subheader("バックアップから復元")
             file = st.file_uploader("バックアップファイル", type="json")
-            pin = st.text_input("主催者の暗証番号", type="password", key="restore_pin")
             if st.form_submit_button("復元する") and file:
                 try:
                     text = file.getvalue().decode("utf-8")
                 except UnicodeDecodeError:
                     text = ""
-                ok, code = attempt(store.restore, text, pin)
+                ok, code = attempt(store.restore, text)
                 if ok:
                     enter_host(code)
     with rule:
@@ -115,7 +114,7 @@ def host_page(room):
         st.subheader(f"参加チーム {len(room['members'])}/{C.MAX_TEAMS}(最少{C.MIN_TEAMS})")
         for m in room["members"]:
             a, b = st.columns([5, 1])
-            a.write(f"・{m['team']}" + (f"(CPU・{m['cpu']})" if m["cpu"] else ""))
+            a.write(f"・{m['team']}" + (f"・{m['cpu']}" if m["cpu"] else ""))
             if b.button("外す", key="rm" + m["team"]) and attempt(
                     store.remove_member, ss.code, m["team"])[0]:
                 st.rerun()

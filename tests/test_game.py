@@ -95,33 +95,39 @@ def test_salary_is_sticky_downward():
 
 
 def test_store_flow(db):
-    code = store.create("t", 3, "host1")
-    for name in "ABC":
-        store.join(code, name, "pin-" + name)
+    code = store.create("t", 3)
+    assert store.join(code, "A") == ("A", False)
+    assert store.join(code, " A ") == ("A", True)
+    auto = [store.join(code, "")[0] for _ in range(2)]
+    for _ in range(C.MAX_TEAMS - 3):
+        store.add_cpu(code)
+    names = [m["team"].removesuffix(store.CPU_MARK) for m in store.load(code)["members"]]
+    assert len(set(names)) == C.MAX_TEAMS and set(auto) < set(C.TEAM_NAMES)
     with pytest.raises(store.GameError):
-        store.join(code, "A", "wrong")
+        store.join(code, "")                # 満員
     with pytest.raises(store.GameError):
-        store.join(code, "<b>", "1234")
+        store.join(code, "<b>")
     with pytest.raises(store.GameError):
-        store.login_host(code, "nope")
+        store.check_room("XXXXX")
     store.start(code)
     with pytest.raises(store.GameError):
-        store.join(code, "D", "1234")
-    store.submit(code, "A", 1, "auction", [100])
+        store.join(code, "D")
+    with pytest.raises(store.GameError):
+        store.join(code, "")
+    assert store.join(code, "A") == ("A", True)
+    store.submit(code, "A", 1, "auction", [700])
     store.advance(code, 1, "auction")
     store.advance(code, 1, "auction")       # 二重クリック
     s = store.load(code)["state"]
     assert (s["period"], s["phase"]) == (1, "decision")
-    assert s["teams"][0]["won"]["price"] == 100
+    assert s["teams"][0]["won"]["price"] == 700
     with pytest.raises(store.GameError):
-        store.submit(code, "A", 1, "auction", [100])
+        store.submit(code, "A", 1, "auction", [700])
     saved = store.backup(code)
     store.advance(code, 1, "decision")
     store.undo(code)
     assert store.load(code)["state"] == s
     v = store.version(code)
-    assert store.restore(saved, "host1") == code and store.version(code) > v
+    assert store.restore(saved) == code and store.version(code) > v
     with pytest.raises(store.GameError):
-        store.restore(saved, "bad!")
-    with pytest.raises(store.GameError):
-        store.restore("{}", "host1")
+        store.restore("{}")

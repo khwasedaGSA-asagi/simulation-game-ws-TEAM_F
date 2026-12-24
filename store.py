@@ -1,6 +1,4 @@
 """SQLite による保存。複数人の同時アクセスはトランザクションで直列化する。"""
-import hashlib
-import hmac
 import json
 import os
 import re
@@ -12,7 +10,8 @@ from contextlib import contextmanager
 import config as C
 import engine as E
 
-PATH = os.environ.get("GAME_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "game.db"))
+PATH = os.environ.get("GAME_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_v2.db"))
+CPU_MARK = "(CPU)"
 NAME_RE = re.compile(r"[\w ー・\-]{1,16}")
 
 
@@ -38,28 +37,14 @@ def tx():
 
 def init():
     with tx() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS games(code TEXT PRIMARY KEY, host TEXT, title TEXT,
+        con.execute("""CREATE TABLE IF NOT EXISTS games(code TEXT PRIMARY KEY, title TEXT,
             periods INTEGER, state TEXT, version INTEGER, created REAL)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS members(code TEXT, team TEXT, pin TEXT, cpu TEXT,
+        con.execute("""CREATE TABLE IF NOT EXISTS members(code TEXT, team TEXT, cpu TEXT,
             PRIMARY KEY(code, team))""")
         con.execute("""CREATE TABLE IF NOT EXISTS subs(code TEXT, period INTEGER, phase TEXT,
             team TEXT, payload TEXT, PRIMARY KEY(code, period, phase, team))""")
         con.execute("""CREATE TABLE IF NOT EXISTS history(code TEXT, step INTEGER, state TEXT,
             PRIMARY KEY(code, step))""")
-
-
-def _hash(pin, salt=None):
-    salt = salt or secrets.token_hex(8)
-    return salt + "$" + hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 100_000).hex()
-
-
-def _match(pin, stored):
-    return hmac.compare_digest(_hash(pin, stored.split("$")[0]), stored)
-
-
-def _check_pin(pin):
-    if not 4 <= len(pin) <= 32:
-        raise GameError("暗証番号は4文字以上にしてください")
 
 
 def _row(con, code):
@@ -78,40 +63,48 @@ def _bump(con, code, state=None):
 
 
 # ---------------------------------------------------------------- ロビー
-def create(title, periods, pin):
-    _check_pin(pin)
+def create(title, periods):
     code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(5))
     with tx() as con:
-        con.execute("INSERT INTO games VALUES(?,?,?,?,NULL,1,?)",
-                    (code, _hash(pin), title.strip()[:40] or "経営ゲーム", periods, time.time()))
+        con.execute("INSERT INTO games VALUES(?,?,?,NULL,1,?)",
+                    (code, title.strip()[:40] or "経営ゲーム", periods, time.time()))
     return code
 
 
-def login_host(code, pin):
+def check_room(code):
     with tx() as con:
-        if not _match(pin, _row(con, code)["host"]):
-            raise GameError("主催者の暗証番号が違います")
+        _row(con, code)
 
 
-def join(code, team, pin):
-    """新しいチーム名なら登録、既存ならPINを照合して再入室。"""
+def join(code, team):
+    """新しいチーム名なら登録、登録済みなら同じチームに入る。空欄なら名前を自動で付ける。
+
+    戻り値は (チーム名, 登録済みだったか)。
+    """
     team = " ".join(team.split())
-    if not NAME_RE.fullmatch(team):
+    if team and not NAME_RE.fullmatch(team):
         raise GameError("チーム名は16文字以内の文字・数字・スペースにしてください")
-    _check_pin(pin)
     with tx() as con:
         g = _row(con, code)
-        m = con.execute("SELECT * FROM members WHERE code=? AND team=?", (code, team)).fetchone()
-        if m:
-            if m["cpu"] or not _match(pin, m["pin"]):
-                raise GameError("このチーム名は登録済みです。暗証番号が違います")
-            return team
+        members = {m["team"]: m["cpu"] for m in con.execute(
+            "SELECT * FROM members WHERE code=? ORDER BY rowid", (code,))}
+        if members.get(team):
+            raise GameError("CPUチームの名前は使えません")
+        if team in members:
+            return team, True
         if g["state"]:
-            raise GameError("ゲームは開始済みです。登録したチーム名と暗証番号で入ってください")
+            names = "、".join(n for n, cpu in members.items() if not cpu)
+            raise GameError(f"ゲームは開始済みです。登録済みのチーム名を入力してください:{names}")
         _room(con, code)
-        con.execute("INSERT INTO members VALUES(?,?,?,NULL)", (code, team, _hash(pin)))
+        team = team or _free_name(members)
+        con.execute("INSERT INTO members VALUES(?,?,NULL)", (code, team))
         _bump(con, code)
-    return team
+    return team, False
+
+
+def _free_name(used):
+    taken = {name.removesuffix(CPU_MARK) for name in used}
+    return secrets.choice([x for x in C.TEAM_NAMES if x not in taken])
 
 
 def _room(con, code):
@@ -126,9 +119,10 @@ def add_cpu(code):
             raise GameError("ゲームは開始済みです")
         _room(con, code)
         used = {r["team"] for r in con.execute("SELECT team FROM members WHERE code=?", (code,))}
-        k = next(i for i in range(1, 99) if f"CPU{i}" not in used)
-        con.execute("INSERT INTO members VALUES(?,?,NULL,?)",
-                    (code, f"CPU{k}", list(E.CPU_STYLES)[(k - 1) % len(E.CPU_STYLES)]))
+        styles = list(E.CPU_STYLES)
+        k = sum(name.endswith(CPU_MARK) for name in used)
+        con.execute("INSERT INTO members VALUES(?,?,?)",
+                    (code, _free_name(used) + CPU_MARK, styles[k % len(styles)]))
         _bump(con, code)
 
 
@@ -221,7 +215,7 @@ def undo(code):
 
 
 # ---------------------------------------------------------------- バックアップ
-TABLES = {"games": 7, "members": 4, "subs": 5, "history": 3}
+TABLES = {"games": 6, "members": 3, "subs": 5, "history": 3}
 
 
 def backup(code):
@@ -231,20 +225,18 @@ def backup(code):
             f"SELECT * FROM {t} WHERE code=?", (code,))] for t in TABLES}, ensure_ascii=False)
 
 
-def restore(text, pin):
+def restore(text):
     try:
         data = json.loads(text)
-        code, host = data["games"][0][0], data["games"][0][1]
+        code = data["games"][0][0]
         ok = all(len(r) == n and r[0] == code for t, n in TABLES.items() for r in data[t])
-        ok = ok and len(data["games"]) == 1 and _match(pin, host)
+        ok = ok and len(data["games"]) == 1
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise GameError("バックアップファイルを読み込めません") from e
     if not ok:
-        raise GameError("暗証番号が違うか、ファイルが壊れています")
+        raise GameError("バックアップファイルが壊れているか、古い形式です")
     with tx() as con:
-        cur = con.execute("SELECT host, version FROM games WHERE code=?", (code,)).fetchone()
-        if cur and not _match(pin, cur["host"]):
-            raise GameError("同じコードの別ルームがあるため復元できません")
+        cur = con.execute("SELECT version FROM games WHERE code=?", (code,)).fetchone()
         for t, n in TABLES.items():
             con.execute(f"DELETE FROM {t} WHERE code=?", (code,))
             con.executemany(f"INSERT INTO {t} VALUES({','.join('?' * n)})", data[t])
