@@ -317,12 +317,14 @@ def decision_form(s, t):
                                   key="tr" + k, help="戦力が上がるが効果は逓減。戦力の段階が上がると選手給与(固定費)も上がる")
         price = b.number_input("③ チケット価格(円)", C.PRICE_MIN, C.PRICE_MAX, int(d["price"]), 100,
                                key="pr" + k, help="相場(基準3,000円とリーグ平均の中間)との差が客数と満足度に効く")
+        a, b = st.columns(2)            # 行ごとに分け、スマホでも番号順に並べる
         staff = a.number_input("④ アルバイト(人)", 0, C.MAX_STAFF, int(d["staff"]), 5, key="sf" + k,
                                help="観客100人に1人が標準。不足すると満足度が下がり、1人150人を超える客は入れない")
         community = b.number_input("⑤ ファン・地域投資(百万円)", 0, C.MAX_COMMUNITY,
                                    int(d["community"]), 10, key="cm" + k,
                                    help="次期のファンが増え、蓄積すると株主資本コストが最大2%下がる")
         lo, hi = -int(t["loan"]), int(max(0, E.loan_limit(t) - t["loan"]))
+        a, b = st.columns(2)            # 行ごとに分け、スマホでも番号順に並べる
         borrow = (a.number_input(f"⑥ 新規借入({lo:,}〜+{hi:,}。返済はマイナス)", lo, hi,
                                  min(hi, max(lo, int(d["borrow"]))), 50, key="bo" + k)
                   if lo < hi else 0)
